@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "written": "2026-11-23",
-  "lane": "task/decision-notes",
-  "base": "1889954",
+  "written": "2026-11-25",
+  "lane": "task/project-settings",
+  "base": "7ab7685",
   "kinds": {
     "policy": "owner's decision about control or workflow",
     "safety": "protects Git state, data or approvals mechanically",
@@ -16,11 +16,11 @@
     "new": "added in a later change to close a gap or record a new owner decision (see note)"
   },
   "counts": {
-    "merged": 71,
+    "merged": 69,
     "kept": 32,
-    "changed": 16,
+    "changed": 18,
     "removed": 6,
-    "new": 11
+    "new": 13
   },
   "rules": [
     {
@@ -1043,7 +1043,7 @@
     {
       "id": "R064",
       "kind": "safety",
-      "rule": "Lane before any write: clean primary check, worktree create from the primary, work only in the lane; workers and successors use the named lane; CLI failure means stop; never git worktree add, hai* config or a private integration branch.",
+      "rule": "Lane before any write: run worktree create from the primary and work only in the lane; if it refuses over uncommitted changes, stop and have the user review and commit them; workers and successors use the named lane; CLI failure means stop; never git worktree add, hai* config or a private integration branch.",
       "source": [
         "scaffold/AGENTS.md step 3",
         "Agents/onboarding.md Core Rules",
@@ -1051,13 +1051,13 @@
         "Agents/augustus.md"
       ],
       "decision": "2026-10-07",
-      "status": "merged",
+      "status": "changed",
       "location": [
         "scaffold/AGENTS.md step 3",
         "Agents/onboarding.md Lanes, runs and outward acts",
         "Agents/lanes.md Create"
       ],
-      "note": "Follow-up 1: the lane is created at the first write; asking writes nothing."
+      "note": "Follow-up 1: the lane is created at the first write; asking writes nothing. project-settings (owner, 2026-11-25): the agent no longer runs its own git status check first; worktree create makes the call, because only the tool knows the project's never-block folders."
     },
     {
       "id": "R065",
@@ -1090,19 +1090,20 @@
     {
       "id": "R067",
       "kind": "safety",
-      "rule": "The primary checkout stays clean; never edit there; dirty means stop and have the user commit; never reset, stash, clean or copy dirty files to fake a baseline anywhere; a decision about main never means editing the primary.",
+      "rule": "The primary checkout stays clean, except uncommitted files inside folders the project lists under lanes.neverBlock in its committed .hai/settings.json; never edit there; dirty means stop and have the user commit; never reset, stash, clean or copy dirty files to fake a baseline anywhere; a decision about main never means editing the primary.",
       "source": [
         "scaffold/AGENTS.md Always",
         "Agents/onboarding.md Core Rules",
         "Agents/claudia.md Worktree And Approval Routing"
       ],
       "decision": "2026-10-05",
-      "status": "merged",
+      "status": "changed",
       "location": [
         "scaffold/AGENTS.md Always",
         "Agents/onboarding.md Lanes, runs and outward acts",
-        "Agents/lanes.md Create"
-      ]
+        "Agents/lanes.md Create and Never-block folders"
+      ],
+      "note": "project-settings (owner, 2026-11-25): amends the 2026-10-05 clean-main decision for projects that opt in through their settings file; every other uncommitted file still blocks."
     },
     {
       "id": "R068",
@@ -2153,6 +2154,40 @@
         "Agents/skills/human-scribe/SKILL.md Closeout batch"
       ],
       "note": "Cleanup's refusals, captureKind, the inbox format and the Human write path are unchanged; older CLIs ignore the resolved key."
+    },
+    {
+      "id": "R137",
+      "kind": "policy",
+      "rule": "A project changes how the harness's commands behave in its own .hai/settings.json, which init and update never write; no file means every default. lanes.neverBlock lists folders whose uncommitted files do not stop worktree create or approve; .hai/ and .git/ cannot be listed; lane commands read the settings committed on the integration branch; create and approve print what they let through; a merge left unfinished in the checkout blocks regardless; outside a task lane the conflict-copy sweep leaves the listed folders alone; doctor lists the settings lanes use, unknown settings and a file on disk that differs from the committed one. The file is the user's: agents propose a setting and never add one to get past a refusal.",
+      "source": [
+        "project-settings (2026-11-25)"
+      ],
+      "decision": "2026-11-25",
+      "status": "new",
+      "origin": "owner, 2026-11-25 (\"Yes, build it\", on Claudia's project-settings spec table)",
+      "location": [
+        "bin/hai-harness.mjs parseSettings, committedSettings, neverBlockFolders, laneBlockers, planConflictSweep, settingsReport",
+        "Agents/lanes.md Never-block folders",
+        "Agents/onboarding.md Files",
+        "README.md Project settings"
+      ],
+      "note": "The set of settings is the owner's policy; the limits on it (no .hai/ or .git/, committed only) are safety guards and are not themselves settings."
+    },
+    {
+      "id": "R138",
+      "kind": "safety",
+      "rule": "worktree approve refuses, keeping the lane and integrating nothing, when the lane changed a file that has uncommitted changes in the integration checkout, compared without letter case and by folder (a lane file on, inside or around an uncommitted path).",
+      "source": [
+        "project-settings (2026-11-25)"
+      ],
+      "decision": "2026-11-25",
+      "status": "new",
+      "origin": "owner, 2026-11-25 (\"Yes, build it\", on Claudia's project-settings spec table)",
+      "location": [
+        "bin/hai-harness.mjs assertLaneAvoidsUncommitted",
+        "Agents/lanes.md Never-block folders"
+      ],
+      "note": "Git's fast-forward would refuse the same merge; this names the files and stops before it."
     }
   ]
 }

@@ -152,6 +152,29 @@ The rules are deliberately strict so agents do not mistake or misuse a custom ro
 
 Project-wide routing notes belong in `.hai/Agents/project_context.md`, never in core role files.
 
+### Project settings
+
+A project changes how the harness's commands behave in one file of its own, `.hai/settings.json`, committed with the project. `init` and `update` never write it, so it survives every update, and a project with no settings file gets every default. `doctor` prints the settings lanes use and reports an invalid file, a setting it does not know (ignored, so check the spelling) and a file on disk that differs from the committed one.
+
+```json
+{
+  "lanes": {
+    "neverBlock": ["wiki/", "notes/"]
+  }
+}
+```
+
+- `lanes.neverBlock`: folders whose uncommitted files do not stop `worktree create` or `worktree approve`. Use it when other work lands straight in the primary checkout and stays uncommitted for a while, such as pages a note-taking session writes to `main`. Every other uncommitted file still blocks, as does a merge left unfinished there, and the commands print which folders they let through. Folders only, relative to the project root; `.hai/` and `.git/` cannot be listed. `approve` still refuses, and keeps the lane, when the lane changed a file that is uncommitted in the primary checkout. In the primary checkout the conflict-copy sweep never moves or reports files in these folders.
+
+Lane commands read the settings committed on the branch the lane integrates into, so a change counts only after it is committed there, and an edited but uncommitted settings file blocks lanes like any other harness file. An invalid committed file stops lane commands with the reason until the fix is committed. They read `.hai/settings.json` at the repository root; a harness installed in a subfolder of a repository gets the defaults. The file is yours: an agent may propose a setting, and adds or changes one only when you say so.
+
+Add or change the file in a task lane like any other change. When lanes are already blocked by the very files you want to list, commit the settings file by itself on the primary checkout, which leaves the other uncommitted files as they are:
+
+```sh
+git add .hai/settings.json
+git commit -m "Add project settings" -- .hai/settings.json
+```
+
 ### Default role
 
 A message that names no HAI role goes to the project's default, stored once in the block's start marker (`<!-- hai-harness:start default=own -->`) so it travels with `AGENTS.md` and costs agents nothing extra:
@@ -203,6 +226,8 @@ node .hai/Agents/hai-harness.mjs worktree approve --approved "Complete my task"
 ```
 
 Create runs from the clean primary checkout and creates `task/<task-slug>` from the branch it has checked out, normally `main`. The lane lives in one shared folder beside the project, `<parent>/_worktrees/<project>/<task-slug>`, so a folder of several projects keeps all lanes in one place. Lanes made by earlier releases at `<project>-worktrees/<task-slug>` still approve and clean up; to move one while nobody is working in it, run `mkdir -p <parent>/_worktrees/<project>` and then `git worktree move <old path> <parent>/_worktrees/<project>/<task-slug>` from the primary checkout. Keep `_worktrees` a real folder, not a symlink: cleanup refuses lanes it reaches through a symlink. `worktree status --all` lists lanes and the files they share. Approval runs from the task lane and preserves Git hooks. It first merges the latest `main` into the lane. If that brought changes, it stops so you can re-test. If it conflicts, it changes nothing and lists the files. Otherwise it fast-forwards `main` to a local merge commit. A dirty primary checkout blocks both create and approve. No push, PR, deployment, or publication is performed.
+
+If other work lands straight in the primary checkout (notes or pages another session writes to `main`), list its folders under `lanes.neverBlock` in the project's settings file; see [Project settings](#project-settings).
 
 Lanes must come from `worktree create`. A branch made with plain `git worktree add` has no recorded integration branch or base, so `approve` and `cleanup` say it was not created by the harness and explain the recovery: create a real lane from the clean primary, run `git merge <that branch>` inside it, and approve from there. Never set `hai*` git config by hand to make them pass.
 

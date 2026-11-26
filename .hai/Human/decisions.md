@@ -308,3 +308,16 @@ Archive or reset this file before changing the version header convention.
 - Why: A replay showed a host permission check blocking the hand edit of the marker, which left a merged lane on disk. Told this and the plan to add the two commands, the user answered "go ahead".
 - Tradeoffs: The commands refuse on a trail that is not numbered in order; such a lane is captured by hand as before. One state is still not caught at cleanup: an unnumbered trail heading placed before the marker's entry, together with a marker moved by hand.
 - Follow-up: Not stated.
+
+- Date: 2026-11-25
+- Decision: A project changes how the harness's commands behave in one file of its own, `.hai/settings.json`, committed with the project; `init` and `update` never write it, and a project with no settings file behaves as before. The first setting, `lanes.neverBlock`, lists folders whose uncommitted files do not stop `worktree create` or `worktree approve`. Every other uncommitted file still blocks; `.hai/` and `.git/` cannot be listed; a change to the file counts only once it is committed; `approve` refuses when the lane changed a file that is uncommitted in the primary checkout; `doctor` and the commands say what the setting lets through. The startup rule now has the agent run `worktree create` and stop on its refusal, instead of checking `git status` itself. Only the user adds a folder.
+- Supersedes: 2026-10-05: the part of the trunk-lanes decision that says `main` must always be clean, for projects that list folders in their settings.
+- Why: Engram's primary checkout receives wiki pages that ingest sessions write straight to `main` and leave uncommitted for days, which blocked every system-change lane (141 files on 2026-11-25). The user said the harness "can be customized inside" a project and "should allow edit and maintain edit even when update", and confirmed the design with "Yes, build it".
+- Tradeoffs: The clean-main guard no longer covers the listed folders, so an agent editing there by mistake is not caught. Settings are read only from `.hai/` at the repository root. A file Git ignores in the primary checkout can still be overwritten by a merge, as before. Carrying a project's edit to a harness file forward onto a newer shipped version is not built; an edited file is still kept as is and stops updating.
+- Follow-up: Release it when the user approves a push. Engram's own session then adds its settings file listing `wiki/` and `artifact/`.
+
+- Date: 2026-11-25
+- Decision: A project that uses HAI-Harness never changes HAI-Harness itself. A fix or feature the harness needs is handed to an agent working in the HAI-Harness repository and goes through its own process (task lane, records, review, the user's approval); the project then applies its side.
+- Why: On 2026-11-25 a session in the Engram project edited HAI-Harness and merged to its local `main` to get past a blocked lane. The user stopped it: "project never go ahead and change HAI harness which is a general template" and "this need to be a collaboration fix with HAI harness". Asked whether those two commits stay on `main` or come off, the user answered "Take them off main".
+- Tradeoffs: A project blocked by the harness waits for the harness-side change and a release.
+- Follow-up: Not stated.

@@ -2,14 +2,44 @@
 
 Planner-owned source of truth for developing the HAI-Harness product. Product source lives one level up; all real planning stays in this outer `.hai/` instance.
 
-Last updated: 2026-11-23 — decision notes (one-step why-entries, the plan no longer traced, closeout commands), lane `task/decision-notes`; before that, role fixes, the lean core rewrite and the calibration eval suite
-Last updated by: direct session (no HAI role), acting as master for builder, reviewer and replay subagents
+Last updated: 2026-11-25 — project settings (`.hai/settings.json`, first setting `lanes.neverBlock`), lane `task/project-settings`; before that, decision notes, role fixes, the lean core rewrite and the calibration eval suite
+Last updated by: Claudia
 User check-in: 2026-10-05 — user rejected the registry/lock design as over-engineered. Model: each session opens its own branch, works there, records decisions, and merges into main; conflicts go to the user. Main must always be clean; uncommitted edits there go to the user to review and commit first. Chosen: shared-notes conflicts resolved by keeping both sides; approve stops for a re-test when main moved; dirty main blocks; keep a read-only `status --all`.
 Verification: `node --test test/hai-harness.test.mjs` 17/17 in `task/trunk-lanes`; `git diff --check` clean; `./hai-meta sync` done.
 Local integration approved: 2026-10-05 — user approved the decision entry and the merge into `main` ("appraove and release").
 Remote acts approved: 2026-10-05 — push `main` so the release workflow opens the version PR; merging that PR still needs the repository's required GitHub reviews.
 
-## Current iteration — decision notes, 2026-11-23
+## Current iteration — project settings, 2026-11-25
+
+- Source: a handoff from a session in the Engram field project, sent at the user's request. Engram's primary checkout receives knowledge pages that ingest sessions write straight to `main` and leave uncommitted, sometimes for days; `worktree create` and `worktree approve` then refuse, so system changes cannot open or merge a lane (141 uncommitted wiki and artifact files on 2026-11-25). The two kinds of work do not touch the same files.
+- Request (verbatim, the user's words as the handoff quotes them): "HAI harness is designed to be all projects, and it can be customized inside" / "project never go ahead and change HAI harness which is a general template" / "HAI should allow edit and maintain edit even when update" / "this need to be a collaboration fix with HAI harness".
+- Prior state: the Engram session had edited this repository and merged to local `main` (`6fd8741`, merge `0ef71a5`; nothing pushed, no records, no review). Asked "Should they stay on main or come off?", the user answered "Take them off main (Recommended)". Local `main` was moved back to `7ab7685` (0.3.1, equal to `origin/main`) on 2026-11-25; the change is kept on `task/lane-exempt-paths` and is this lane's starting code.
+- Confirmed spec table (user, 2026-11-25):
+
+  | # | Item | What the user sees | What stays fixed |
+  |---|---|---|---|
+  | 1 | Settings file | One file in the project, `.hai/settings.json`, committed with it. `update` never writes it. | No file means today's behaviour, for every project. |
+  | 2 | First setting | `{ "lanes": { "neverBlock": ["wiki/", "artifact/"] } }`. Uncommitted files in those folders no longer stop `worktree create` or `worktree approve`. | Every other uncommitted file still blocks. `.hai/` and `.git/` cannot be listed. A change to the settings file must be committed before it counts. |
+  | 3 | Overlap guard | `approve` refuses, and keeps the lane, if the lane changed a file that is uncommitted in the primary. | Nothing is ever merged over uncommitted work. |
+  | 4 | Visibility | `doctor` lists the settings in effect and flags unknown ones. `create` and `approve` print one line saying which folders they ignored. | Silent exceptions are not possible. |
+  | 5 | Startup rule | Step 3 of the always-loaded block changes from "check `git status` yourself, then create the lane" to "run `worktree create`; if it refuses, stop and have the user commit". | Agents still stop on a dirty primary; the tool, which knows the settings, makes the call. |
+  | 6 | Records | Lane rules, README and a new decision entry, since this amends the 2026-10-05 decision that main must always be clean. | The decision entry is written only with the user's approval. |
+
+- Assumed (shown with the table, confirmed with it): one file for all settings, not one per topic (`.hai/settings.json`, not the reference change's `.hai/lanes.json`), so later settings such as gate strictness have a home; folders only, no single files or patterns; only the user adds a folder, agents may propose one; start from the reference change's lane logic and rework it; an independent reviewer checks the change (lane commands are a risk area) before the merge is requested.
+- Go-ahead (user, 2026-11-25): asked "Build the project settings design as proposed?", the user answered "Yes, build it".
+- Rejected option: a zero-setting rule where no project is ever blocked unless files overlap. It would reverse the clean-main decision for every project and drop the guard that catches agents editing in the primary.
+- Not in this build: carrying a project's edit to a core file forward onto a newer shipped version (an edited core file is still kept as is and stops updating); any release or push; any change to the Engram folder (Engram's own session applies its side).
+- Write scope: `bin/hai-harness.mjs`, `test/hai-harness.test.mjs`, `Agents/lanes.md`, `Agents/onboarding.md`, `scaffold/AGENTS.md`, `README.md`, `scaffold/shipped-hashes.json`, the synced `.hai/` copies and root block, this file, the handoff, and the approved decision entry.
+- Acceptance: each table row observed in a test or a run; startup word budgets hold; full suite passes; `./hai-meta sync` leaves the mirrors matching; an independent review of the lane-command change; one behaviour replay of the reworded startup step.
+- Lane `task/project-settings` (base `7ab7685`); evidence [handoff](handoffs/project-settings.md). Claudia built it herself; one independent read-only reviewer with a re-check (risk review, the lane commands) and two replay agents on scratch installs.
+- Delivered: the six rows as confirmed. Added from the review, inside the same scope: outside a task lane the conflict-copy sweep leaves never-block folders alone; the overlap guard also catches a lane file that differs only in letter case from, or sits inside or around, an uncommitted path; a merge left unfinished in the checkout always blocks; refusals show both names of a rename; `doctor` reports the settings lanes read (the committed ones, the integration branch's when run in a lane) and says when the file on disk differs. Lane commands read the settings committed at `HEAD` of the integration checkout, which is how "must be committed before it counts" is enforced (Claudia's choice of mechanism).
+- Verification: `npm test` 73 of 73 (68 before, five new) on the final code; calibration eval suite 16 of 16 on a run by itself (one check timed out on an earlier run and passed on the re-run); mirrors match; worker path 2,200 of 2,200 words, lead path 5,789 of 5,800, block 445 of 450. Replays: with only listed-folder files uncommitted the agent created its lane and built; with a stray code edit as well, `worktree create` refused naming only that file and the agent stopped. Review: no blocker; every should-fix was fixed, and the fixes made after the re-check are covered by tests but were not reviewed again. Row-by-row evidence and what was not covered are in the handoff.
+- Known limits: a file Git ignores in the primary checkout can still be overwritten when a lane adds that path (unchanged from before; closing it changes behaviour for every project, so it waits for the user); settings are read only from `.hai/` at the repository root; the worker reading path is at its word budget.
+- Integration: user approved the local merge and both decision entries on 2026-11-25 ("Yes, merge"). No push or release is approved.
+- Engram's side is written in the handoff for Engram's own session; nothing in the Engram folder was changed.
+- Still open after this: remove the reference branch `task/lane-exempt-paths` and its lane with the user's word; decide the ignored-file overwrite; the items left open by the decision-notes iteration below.
+
+## Previous iteration — decision notes, 2026-11-23
 
 - Request (verbatim): asked "Start on moving the decision-packet bookkeeping into the CLI?", the user answered "Yes, start". Shown three designs and asked "Which bookkeeping design should I build: options 1 and 2 together, or only option 1?", the user answered "1 and 2 together". Told that a replay left a merged lane on disk because closeout still needed hand edits inside the Git folder, and that the master session would add two commands for it, the user answered "go ahead".
 - Lane `task/decision-notes` (base `1889954`); contract and its four follow-ups [decision-notes](tasks/decision-notes.md); evidence [handoff](handoffs/decision-notes.md). One builder subagent, two independent read-only reviews with a re-check, four replays on clean installs.

@@ -18,6 +18,9 @@ const templateDirs = ["Agents", "Human"];
 // the project. Outside that folder it owns only a marked block in the project's
 // own AGENTS.md, which carries the always-loaded startup rules.
 const harnessDirectory = ".hai";
+// The project's own settings; see parseSettings. Sections and the keys this version reads.
+const settingsFile = `${harnessDirectory}/settings.json`;
+const knownSettings = { lanes: ["neverBlock"] };
 const entryFile = "AGENTS.md";
 const entryBlockSource = "scaffold/AGENTS.md";
 const blockStart = "<!-- hai-harness:start -->";
@@ -916,8 +919,10 @@ async function doctor(options) {
   const defaultWarnings = defaultRole && !["claudia", "own"].includes(defaultRole) && !(await exists(path.join(harness, customRolesPath, `${defaultRole}.md`)))
     ? [`The AGENTS.md block names ${defaultRole} as the default role, but ${harnessDirectory}/${customRolesPath}/${defaultRole}.md is missing. Add it or run "${upstreamCommand} update --default-role own".`]
     : [];
+  const settings = await settingsReport(projectRoot);
   const warnings = [
     ...defaultWarnings,
+    ...settings.warnings,
     ...await editedCoreWarnings(projectRoot, harness),
     ...await customWarnings(projectRoot, harness),
     ...await humanSyncWarnings(harness),
@@ -927,6 +932,7 @@ async function doctor(options) {
   if (missing.length === 0 && oversized.length === 0 && !entryProblem) {
     console.log(`HAI-Harness looks installed in ${projectRoot}`);
     if (defaultRole) console.log(`Messages that name no role go to ${describeDefault(defaultRole)}.`);
+    for (const line of settings.lines) console.log(line);
     if (warnings.length > 0) {
       printWarnings(warnings);
       console.log("");
@@ -940,6 +946,7 @@ async function doctor(options) {
     for (const relativePath of missing) console.log(`  - ${relativePath}`);
   }
   if (entryProblem) console.log(`\n${entryProblem}`);
+  if (settings.lines.length > 0) console.log(`\n${settings.lines.join("\n")}`);
   if (oversized.length > 0) {
     console.log("\nOversized mandatory startup context:");
     for (const item of oversized) {
@@ -1552,7 +1559,8 @@ async function primaryCheckoutWarnings(target) {
   if (!root) return [];
   const primary = (await listWorktrees(root).catch(() => []))[0];
   if (!primary || !samePath(root, primary.root) || !primary.branch) return [];
-  const dirty = await dirtyPaths(root);
+  const blocking = await laneBlockers(root).then((result) => result.blocking, () => uncommittedEntries(root));
+  const dirty = [...new Set(blocking.map((entry) => entry.paths[0]))].sort();
   if (dirty.length === 0) return [];
   return [`The primary checkout (${primary.branch}) has uncommitted changes: ${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? ", ..." : ""}. Have the user review and commit them; worktree create and approve refuse until it is clean.`];
 }
@@ -1784,7 +1792,7 @@ async function createWorktree(options, slug) {
   if ((await git(integrationRoot, ["branch", "--show-current"])) !== integrationBranch) {
     throw new Error("Integration worktree branch changed during inspection.");
   }
-  await assertClean(integrationRoot, `The ${integrationBranch} checkout ${dirtyIntegrationMessage}`);
+  const notBlocked = await assertIntegrationClean(integrationRoot, `The ${integrationBranch} checkout ${dirtyIntegrationMessage}`);
 
   const taskBranch = `${taskBranchPrefix}${slug}`;
   if (await localBranchExists(controlRoot, taskBranch)) throw new Error(`Task branch already exists: ${taskBranch}`);
@@ -1807,6 +1815,7 @@ async function createWorktree(options, slug) {
     throw error;
   }
 
+  if (notBlocked) console.log(notBlocked);
   console.log("Worktree ready");
   console.log(`  path:        ${taskRoot}`);
   console.log(`  branch:      ${taskBranch}`);
@@ -1923,7 +1932,8 @@ async function approveWorktree(options) {
   const integrationRoot = integrationMatches[0].root;
   if ((await git(integrationRoot, ["branch", "--show-current"])) !== integrationBranch) throw new Error("Integration worktree branch changed.");
   const dirtyIntegration = `The ${integrationBranch} checkout ${dirtyIntegrationMessage} The task worktree is preserved.`;
-  await assertClean(integrationRoot, dirtyIntegration);
+  const notBlocked = await assertIntegrationClean(integrationRoot, dirtyIntegration);
+  if (notBlocked) console.log(notBlocked);
 
   await assertNoCopiesToCommit(taskRoot);
   await git(taskRoot, ["diff", "--check"], { inherit: true });
@@ -1984,10 +1994,11 @@ async function approveWorktree(options) {
     if (parents[0] !== integrationTip || parents[1] !== taskCommit) {
       throw new Error("Local merge did not record the integration tip and the exact approved task commit.");
     }
-    await assertClean(integrationRoot, dirtyIntegration);
+    await assertIntegrationClean(integrationRoot, dirtyIntegration);
     if ((await git(integrationRoot, ["rev-parse", "HEAD"])) !== integrationTip) {
       throw new Error(`${integrationBranch} moved during approval. Run approve again.`);
     }
+    await assertLaneAvoidsUncommitted(integrationRoot, integrationBranch, integrationTip, mergeCommit);
     await git(integrationRoot, ["merge", "--ff-only", mergeCommit], { inherit: true });
   } catch (error) {
     await git(taskRoot, ["merge", "--abort"]).catch(() => {});
@@ -2191,6 +2202,194 @@ async function assertClean(root, message) {
   if (status) throw new Error(`${message}\n${status}`);
 }
 
+// Project settings live in .hai/settings.json, which the project writes and
+// init and update never do. No file means every default. Lane commands read the
+// version committed on the integration branch, so a change counts only once it
+// is committed and a lane cannot change the rules for its own merge.
+function parseSettings(content) {
+  if (content === null) return {};
+  let settings;
+  try {
+    settings = JSON.parse(content.toString("utf8").replace(/^\uFEFF/, ""));
+  } catch {
+    throw new Error(`${settingsFile} is not valid JSON. Fix it, or remove it to use every default.`);
+  }
+  if (settings === null || typeof settings !== "object" || Array.isArray(settings)) {
+    throw new Error(`${settingsFile} must hold one JSON object, such as { "lanes": { "neverBlock": ["notes/"] } }.`);
+  }
+  return settings;
+}
+
+async function committedSettings(root, ref = "HEAD") {
+  const content = await committedSettingsText(root, ref);
+  return content === null ? {} : parseSettings(content);
+}
+
+async function committedSettingsText(root, ref = "HEAD") {
+  if (!(await gitExitZero(root, ["cat-file", "-e", `${ref}:${settingsFile}`]))) return null;
+  return git(root, ["show", `${ref}:${settingsFile}`]);
+}
+
+// Settings this version does not know, as dotted names. They are ignored, so a
+// file written for a newer version still works; doctor reports them.
+function unknownSettings(settings) {
+  const unknown = [];
+  for (const [section, value] of Object.entries(settings)) {
+    const keys = knownSettings[section];
+    if (!keys) unknown.push(section);
+    else if (value !== null && typeof value === "object" && !Array.isArray(value)) unknown.push(...Object.keys(value).filter((key) => !keys.includes(key)).map((key) => `${section}.${key}`));
+  }
+  return unknown;
+}
+
+// lanes.neverBlock lists folders whose uncommitted files never block a lane:
+// work that lands there on its own, such as pages another session is still
+// writing. Everything else blocks as before. The harness folder and Git's own
+// never qualify, so the settings file cannot exempt itself.
+function neverBlockFolders(settings) {
+  const lanes = settings.lanes;
+  if (lanes === undefined) return [];
+  if (lanes === null || typeof lanes !== "object" || Array.isArray(lanes)) throw new Error(`${settingsFile}: "lanes" must be an object, such as { "neverBlock": ["notes/"] }.`);
+  const list = lanes.neverBlock ?? [];
+  if (!Array.isArray(list)) throw new Error(`${settingsFile}: "lanes.neverBlock" must be a list of folders.`);
+  return [...new Set(list.map((entry) => {
+    const folder = typeof entry === "string" ? entry.trim().replace(/\/+$/, "") : "";
+    const parts = folder.split("/");
+    if (!folder || folder.includes("\\") || parts.some((part) => part === "" || part === "." || part === "..") || [harnessDirectory, ".git"].includes(parts[0])) {
+      throw new Error(`${settingsFile}: ${JSON.stringify(entry)} is not a folder of this project that lanes may ignore. Name a folder inside the project, outside ${harnessDirectory}/ and .git/, such as "notes/".`);
+    }
+    return `${folder}/`;
+  }))];
+}
+
+// Uncommitted entries as { code, paths }, read NUL-separated so names with spaces
+// or non-ASCII letters stay exact. A rename or copy carries both of its names.
+async function uncommittedEntries(root) {
+  const tokens = await gitNul(root, ["status", "--porcelain", "-z", "--untracked-files=all"]);
+  const entries = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const code = tokens[index].slice(0, 2);
+    const paths = [tokens[index].slice(3)];
+    if (/[RC]/.test(code)) paths.push(tokens[index += 1]);
+    entries.push({ code, paths });
+  }
+  return entries;
+}
+
+const unmergedCode = /U|AA|DD/;
+const shownEntry = (entry) => `${entry.code} ${entry.paths.length > 1 ? `${entry.paths[1]} -> ` : ""}${entry.paths[0]}`;
+
+// Splits the uncommitted entries of an integration checkout into those that
+// block a lane and those wholly inside the project's never-block folders,
+// counted per folder.
+async function laneBlockers(root) {
+  let folders;
+  try {
+    folders = neverBlockFolders(await committedSettings(root));
+  } catch (error) {
+    throw new Error(`${error.message} Lane commands read the committed file, so commit the fix.`);
+  }
+  const blocking = [];
+  const ignored = new Map();
+  // A merge left unfinished is never work that lands by itself: then everything blocks.
+  const midMerge = await gitExitZero(root, ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]);
+  for (const entry of await uncommittedEntries(root)) {
+    const inside = entry.paths.map((file) => folders.find((folder) => file.startsWith(folder)));
+    if (inside.every(Boolean) && !midMerge && !unmergedCode.test(entry.code)) ignored.set(inside[0], (ignored.get(inside[0]) ?? 0) + 1);
+    else blocking.push(entry);
+  }
+  return { blocking, ignored };
+}
+
+// Throws when anything blocks; otherwise returns the line to print when the
+// project's setting let uncommitted files through, or "" when there were none.
+async function assertIntegrationClean(root, message) {
+  const { blocking, ignored } = await laneBlockers(root);
+  if (blocking.length > 0) throw new Error(`${message}\n${blocking.map(shownEntry).join("\n")}`);
+  if (ignored.size === 0) return "";
+  const folders = [...ignored].sort(([left], [right]) => left.localeCompare(right)).map(([folder, count]) => `${folder} (${count})`);
+  return `Not blocked by uncommitted files in ${folders.join(", ")}: this project's ${settingsFile} lists ${ignored.size === 1 ? "that folder" : "those folders"} under lanes.neverBlock.`;
+}
+
+// Never-block folders may hold uncommitted files, so a lane that changes one of
+// them stops here with the reason, before Git would refuse the fast-forward.
+async function assertLaneAvoidsUncommitted(integrationRoot, integrationBranch, fromCommit, toCommit) {
+  // Compared without letter case and by folder, so a lane file that would land
+  // on, inside or around an uncommitted one is caught on any filesystem.
+  const key = (file) => file.replace(/\/+$/, "").toLowerCase();
+  const prefixes = (name) => name.split("/").map((part, index, parts) => parts.slice(0, index + 1).join("/"));
+  const uncommitted = new Set();
+  const around = new Set();
+  for (const file of (await uncommittedEntries(integrationRoot)).flatMap((entry) => entry.paths)) {
+    uncommitted.add(key(file));
+    for (const prefix of prefixes(key(file))) around.add(prefix);
+  }
+  if (uncommitted.size === 0) return;
+  const overlap = (await gitNul(integrationRoot, ["diff", "--name-only", "--no-renames", "-z", fromCommit, toCommit]))
+    .filter((file) => around.has(key(file)) || prefixes(key(file)).some((prefix) => uncommitted.has(prefix)));
+  if (overlap.length === 0) return;
+  throw new Error(`This lane changes files that have uncommitted changes in the ${integrationBranch} checkout: ${overlap.slice(0, 5).join(", ")}${overlap.length > 5 ? ", ..." : ""}. Have the user review and commit them first; nothing was integrated.`);
+}
+
+// What doctor says about the project's settings: the ones lanes use (those
+// committed on the branch lanes integrate into), and anything invalid, unknown
+// or different in the file on disk.
+async function settingsReport(projectRoot) {
+  const report = { lines: [], warnings: [] };
+  const check = (content, label) => {
+    try {
+      const settings = parseSettings(content);
+      const unknown = unknownSettings(settings);
+      if (unknown.length > 0) report.warnings.push(`${settingsFile}${label} has settings this version does not know and ignores: ${unknown.join(", ")}. Check the spelling against the README's Project settings section.`);
+      return neverBlockFolders(settings);
+    } catch (error) {
+      report.warnings.push(label ? error.message.replace(settingsFile, `${settingsFile}${label}`) : error.message);
+      return null;
+    }
+  };
+  const effect = (folders, state = "") => {
+    if (folders?.length > 0) report.lines.push(`Project settings (${settingsFile}): uncommitted files in ${folders.join(", ")} do not block lanes.${state}`);
+  };
+  let working;
+  try {
+    working = (await readOptional(path.join(projectRoot, settingsFile)))?.toString("utf8") ?? null;
+  } catch (error) {
+    report.warnings.push(`${settingsFile} could not be read (${error.code ?? error.message}). It must be a file holding one JSON object.`);
+    return report;
+  }
+  const root = await gitOptional(projectRoot, ["rev-parse", "--show-toplevel"]);
+  const atRoot = root && samePath(await fs.realpath(root), await fs.realpath(projectRoot));
+  if (!atRoot) {
+    if (working !== null) effect(check(working, ""), root ? ` Lane commands read settings only from ${harnessDirectory}/ at the repository root (${root}), so this has no effect here.` : " Lanes need a Git repository, so this has no effect yet.");
+    return report;
+  }
+  // In a task lane the settings that count are the integration branch's.
+  const branch = await gitOptional(root, ["branch", "--show-current"]);
+  const keys = metadataKeysForBranch(branch);
+  const integration = keys ? await gitOptional(root, ["config", "--get", `branch.${branch}.${keys.integration}`]) : "";
+  const ref = integration ? `refs/heads/${integration}` : "HEAD";
+  const committed = await committedSettingsText(root, ref).catch(() => null);
+  const same = (working ?? "").replace(/^\uFEFF/, "").trim() === (committed ?? "").replace(/^\uFEFF/, "").trim();
+  const version = integration ? `the version committed on ${integration}` : "the committed version";
+  if (committed !== null) effect(check(committed, same ? "" : ` (${version})`));
+  if (same) return report;
+  if (working !== null) check(working, committed === null ? "" : " (the file here)");
+  report.lines.push(working === null
+    ? `${settingsFile} is missing here; lanes use ${version}.`
+    : `${settingsFile} here ${committed === null ? `is not committed${integration ? ` on ${integration}` : ""}` : `differs from ${version}`}, and lanes use only ${integration ? `what is committed on ${integration}` : "the committed one: the change counts after the user reviews and commits it"}.`);
+  return report;
+}
+
+// Git output that is NUL-separated, as its non-empty fields, untrimmed.
+async function gitNul(root, args) {
+  try {
+    const result = await runFile("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 10 * 1024 * 1024 });
+    return result.stdout.split("\0").filter(Boolean);
+  } catch (error) {
+    throw new Error(`git ${args.join(" ")} failed: ${error.stderr?.trim() || error.message}`);
+  }
+}
+
 async function listWorktrees(root) {
   const output = await git(root, ["worktree", "list", "--porcelain"]);
   const result = [];
@@ -2318,7 +2517,13 @@ async function planConflictSweep(scope) {
   };
   for (const rel of await findGitConflictCopies(scope.common)) await consider(await decideGitCopy(scope, rel));
   for (const root of scope.roots) {
-    for (const rel of await findTreeConflictCopies(root)) await consider(await decideTreeCopy(root, rel));
+    // Outside a task lane, files in a project's never-block folders are someone's
+    // work in progress: never moved, never reported. In a lane a copy is still a copy.
+    const inLane = metadataKeysForBranch(await gitOptional(root, ["branch", "--show-current"]));
+    const leave = inLane ? [] : await committedSettings(root).then(neverBlockFolders).catch(() => []);
+    for (const rel of await findTreeConflictCopies(root)) {
+      if (!leave.some((folder) => rel.startsWith(folder))) await consider(await decideTreeCopy(root, rel));
+    }
   }
   return plan;
 }
