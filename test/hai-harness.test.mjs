@@ -230,6 +230,276 @@ test("main lanes refresh in the lane, stop for re-test, hand conflicts back, and
   assert.equal(git(lane("theme"), "log", "-1", "--format=%s"), "Theme");
 });
 
+async function writeSettings(repo, settings) {
+  await fs.mkdir(path.join(repo, ".hai"), { recursive: true });
+  await fs.writeFile(path.join(repo, ".hai", "settings.json"), typeof settings === "string" ? settings : `${JSON.stringify(settings, null, 2)}\n`);
+}
+
+test("lanes.neverBlock lets lanes start and integrate past uncommitted work in the listed folders, and nothing else", async (t) => {
+  const { repo } = await makeGitFixture(t);
+  git(repo, "branch", "-m", "develop", "main");
+  await fs.mkdir(path.join(repo, "notes"));
+  await fs.mkdir(path.join(repo, "pages"));
+  await writeSettings(repo, { lanes: { neverBlock: ["notes/", "pages"] } });
+  await fs.writeFile(path.join(repo, "notes", "index.md"), "index\n");
+  await fs.writeFile(path.join(repo, "notes", "old-name.md"), "to be renamed in a lane\n");
+  await fs.writeFile(path.join(repo, "pages", "home.md"), "home\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-m", "Add notes and project settings");
+
+  // Uncommitted work in the listed folders: a new file with spaces and non-ASCII letters, and two edits.
+  const draft = path.join(repo, "notes", "Draft 笔记 Link.md");
+  await fs.writeFile(draft, "still being written\n");
+  await fs.writeFile(path.join(repo, "notes", "index.md"), "index\nnew line\n");
+  await fs.writeFile(path.join(repo, "pages", "home.md"), "home\nmore\n");
+  const doctorQuiet = harness(repo, "doctor", "--target", repo);
+  assert.doesNotMatch(doctorQuiet.stdout, /has uncommitted changes/);
+  assert.match(doctorQuiet.stdout, /Project settings \(\.hai\/settings\.json\): uncommitted files in notes\/, pages\/ do not block lanes\.$/m);
+  const created = harness(repo, "worktree", "create", "system", "--target", repo);
+  assert.equal(created.status, 0, created.stderr);
+  // The command says what the setting let through, per folder.
+  assert.match(created.stdout, /Not blocked by uncommitted files in notes\/ \(2\), pages\/ \(1\): this project's \.hai\/settings\.json lists those folders under lanes\.neverBlock\./);
+  const lane = laneOf(repo, "system");
+
+  // A folder that only shares the prefix, and any other file, still block create.
+  await fs.mkdir(path.join(repo, "notes-old"));
+  await fs.writeFile(path.join(repo, "notes-old", "a.md"), "a\n");
+  const prefixOnly = harness(repo, "worktree", "create", "prefix", "--target", repo);
+  assert.notEqual(prefixOnly.status, 0);
+  assert.match(prefixOnly.stderr, /main checkout has uncommitted changes[\s\S]*notes-old\/a\.md/);
+  assert.doesNotMatch(prefixOnly.stderr, /Draft|index\.md|home\.md/);
+  assert.doesNotMatch(prefixOnly.stdout, /Not blocked/);
+  await fs.rm(path.join(repo, "notes-old"), { recursive: true });
+
+  // The lane integrates while the listed folders are still uncommitted, and that work is untouched.
+  await fs.writeFile(path.join(lane, "tool.txt"), "system change\n");
+  await fs.writeFile(path.join(repo, "stray.txt"), "stray\n");
+  const blocked = harness(lane, "worktree", "approve", "--approved", "System change", "--keep-worktree", "--target", lane);
+  assert.notEqual(blocked.status, 0);
+  assert.match(blocked.stderr, /main checkout has uncommitted changes[\s\S]*task worktree is preserved[\s\S]*stray\.txt/);
+  await fs.unlink(path.join(repo, "stray.txt"));
+  const approved = harness(lane, "worktree", "approve", "--approved", "System change", "--keep-worktree", "--target", lane);
+  assert.equal(approved.status, 0, approved.stderr);
+  assert.equal(approved.stdout.match(/Not blocked by uncommitted files in notes\/ \(2\), pages\/ \(1\)/g)?.length, 1);
+  assert.equal(git(repo, "log", "-1", "--format=%s"), "Merge task/system: System change");
+  assert.equal(await fs.readFile(path.join(repo, "tool.txt"), "utf8"), "system change\n");
+  assert.equal(await fs.readFile(draft, "utf8"), "still being written\n");
+  assert.equal(await fs.readFile(path.join(repo, "notes", "index.md"), "utf8"), "index\nnew line\n");
+  assert.equal(await fs.readFile(path.join(repo, "pages", "home.md"), "utf8"), "home\nmore\n");
+
+  // A lane that changes a file with uncommitted work is refused by name, and both sides are kept.
+  await fs.writeFile(path.join(lane, "notes", "index.md"), "index\nfrom the lane\n");
+  const mainBefore = git(repo, "rev-parse", "HEAD");
+  const refreshed = harness(lane, "worktree", "approve", "--approved", "Touch notes", "--keep-worktree", "--target", lane);
+  assert.match(refreshed.stdout, /Merged the latest main into task\/system; nothing was integrated yet/);
+  const overlap = harness(lane, "worktree", "approve", "--approved", "Touch notes", "--keep-worktree", "--target", lane);
+  assert.notEqual(overlap.status, 0);
+  assert.match(overlap.stderr, /lane changes files that have uncommitted changes in the main checkout: notes\/index\.md[\s\S]*nothing was integrated[\s\S]*task branch was preserved/);
+  assert.equal(git(repo, "rev-parse", "HEAD"), mainBefore);
+  assert.equal(await fs.readFile(path.join(repo, "notes", "index.md"), "utf8"), "index\nnew line\n");
+  assert.equal(git(lane, "branch", "--show-current"), "task/system");
+  assert.equal(await fs.readFile(path.join(lane, "notes", "index.md"), "utf8"), "index\nfrom the lane\n");
+  assert.equal(git(lane, "status", "--porcelain"), "");
+
+  // A lane that renames a file whose old name has uncommitted work is refused under the old name.
+  git(repo, "checkout", "--", "notes/index.md", "pages/home.md");
+  await fs.unlink(draft);
+  await fs.writeFile(path.join(lane, "notes", "index.md"), "index\n");
+  git(lane, "mv", "notes/old-name.md", "notes/new-name.md");
+  git(lane, "commit", "-am", "Rename a note");
+  await fs.writeFile(path.join(repo, "notes", "old-name.md"), "edited in the primary\n");
+  const renamed = harness(lane, "worktree", "approve", "--approved", "Rename a note", "--keep-worktree", "--target", lane);
+  assert.notEqual(renamed.status, 0);
+  assert.match(renamed.stderr, /lane changes files that have uncommitted changes in the main checkout: notes\/old-name\.md/);
+  assert.equal(git(repo, "rev-parse", "HEAD"), mainBefore);
+  assert.equal(await fs.readFile(path.join(repo, "notes", "old-name.md"), "utf8"), "edited in the primary\n");
+  git(repo, "checkout", "--", "notes/old-name.md");
+
+  // The list cannot exempt the harness folder, Git's folder, or a path outside the project.
+  for (const bad of [".hai/", ".git", "../elsewhere", "/abs", "", ".", 7]) {
+    await writeSettings(repo, { lanes: { neverBlock: [bad] } });
+    git(repo, "commit", "-am", `Bad entry ${JSON.stringify(bad)}`);
+    const refused = harness(repo, "worktree", "create", "bad", "--target", repo);
+    assert.notEqual(refused.status, 0, `entry ${JSON.stringify(bad)} was accepted`);
+    assert.match(refused.stderr, /\.hai\/settings\.json: .* is not a folder of this project that lanes may ignore/);
+  }
+  assert.match(harness(repo, "doctor", "--target", repo).stdout, /is not a folder of this project that lanes may ignore/);
+  for (const [broken, message] of [["{ not json", /\.hai\/settings\.json is not valid JSON/], ["[]", /must hold one JSON object/], [{ lanes: [] }, /"lanes" must be an object/], [{ lanes: { neverBlock: "notes/" } }, /"lanes\.neverBlock" must be a list of folders/]]) {
+    await writeSettings(repo, broken);
+    git(repo, "commit", "-am", "Broken settings");
+    const refused = harness(repo, "worktree", "create", "bad", "--target", repo);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, message);
+    // doctor reports the broken file once, not once per check that reads it.
+    assert.equal(harness(repo, "doctor", "--target", repo).stdout.match(new RegExp(message.source, "g"))?.length, 1);
+  }
+
+  // An uncommitted edit to the settings blocks, so a change cannot be used before it is reviewed.
+  // A fix counts only once committed too, and the refusal says so.
+  await writeSettings(repo, { lanes: { neverBlock: ["notes/"] } });
+  const unfixed = harness(repo, "worktree", "create", "unfixed", "--target", repo);
+  assert.notEqual(unfixed.status, 0);
+  assert.match(unfixed.stderr, /must be a list of folders\. Lane commands read the committed file, so commit the fix\./);
+  git(repo, "commit", "-am", "Fix settings");
+  await writeSettings(repo, { lanes: { neverBlock: ["notes/", "pages/"] } });
+  const edited = harness(repo, "worktree", "create", "edited", "--target", repo);
+  assert.notEqual(edited.status, 0);
+  assert.match(edited.stderr, /main checkout has uncommitted changes[\s\S]*\.hai\/settings\.json/);
+  // doctor reports what lanes use (the committed list) and says the file on disk differs.
+  const pending = harness(repo, "doctor", "--target", repo).stdout;
+  assert.match(pending, /uncommitted files in notes\/ do not block lanes\.$/m);
+  assert.match(pending, /\.hai\/settings\.json here differs from the committed version, and lanes use only the committed one: the change counts after the user reviews and commits it\./);
+  git(repo, "checkout", "--", ".hai/settings.json");
+
+  // A rename with one side outside the listed folder blocks, and the refusal shows both names.
+  git(repo, "mv", "README.md", "notes/README.md");
+  const crossing = harness(repo, "worktree", "create", "crossing", "--target", repo);
+  assert.notEqual(crossing.status, 0);
+  assert.match(crossing.stderr, /main checkout has uncommitted changes[\s\S]*R  README\.md -> notes\/README\.md/);
+  git(repo, "mv", "notes/README.md", "README.md");
+
+  // A merge left unfinished in the primary blocks even when every conflicted file is in a listed folder.
+  git(repo, "checkout", "-q", "-b", "side");
+  await fs.writeFile(path.join(repo, "notes", "index.md"), "side\n");
+  git(repo, "commit", "-qam", "Side edit");
+  git(repo, "checkout", "-q", "main");
+  await fs.writeFile(path.join(repo, "notes", "index.md"), "main\n");
+  git(repo, "commit", "-qam", "Main edit");
+  assert.notEqual(run("git", ["merge", "side"], repo).status, 0);
+  const midMerge = harness(repo, "worktree", "create", "midmerge", "--target", repo);
+  assert.notEqual(midMerge.status, 0);
+  assert.match(midMerge.stderr, /main checkout has uncommitted changes[\s\S]*UU notes\/index\.md/);
+  // Resolved and staged but not concluded, it still blocks.
+  await fs.writeFile(path.join(repo, "notes", "index.md"), "resolved\n");
+  git(repo, "add", "notes/index.md");
+  const resolved = harness(repo, "worktree", "create", "midmerge", "--target", repo);
+  assert.notEqual(resolved.status, 0);
+  assert.match(resolved.stderr, /main checkout has uncommitted changes[\s\S]*M  notes\/index\.md/);
+  git(repo, "merge", "--abort");
+});
+
+test("the overlap guard names lane files that would land on, inside or around uncommitted ones, and a lane cannot widen the list for its own merge", async (t) => {
+  const { repo } = await makeGitFixture(t);
+  git(repo, "branch", "-m", "develop", "main");
+  await fs.mkdir(path.join(repo, "notes", "deep"), { recursive: true });
+  await fs.writeFile(path.join(repo, "notes", "deep", "index.md"), "index\n");
+  await fs.mkdir(path.join(repo, "src"));
+  await fs.writeFile(path.join(repo, "src", "app.js"), "app\n");
+  // A nested folder is listed: its parent is not exempt.
+  await writeSettings(repo, { lanes: { neverBlock: ["notes/deep/"] } });
+  git(repo, "add", "-A");
+  git(repo, "commit", "-m", "Project with a nested never-block folder");
+  await fs.writeFile(path.join(repo, "notes", "top.md"), "top\n");
+  const parent = harness(repo, "worktree", "create", "parent", "--target", repo);
+  assert.notEqual(parent.status, 0);
+  assert.match(parent.stderr, /main checkout has uncommitted changes[\s\S]*notes\/top\.md/);
+  await fs.unlink(path.join(repo, "notes", "top.md"));
+
+  assert.equal(harness(repo, "worktree", "create", "pages", "--target", repo).status, 0);
+  const lane = laneOf(repo, "pages");
+  const mainBefore = git(repo, "rev-parse", "HEAD");
+  const approve = (message) => harness(lane, "worktree", "approve", "--approved", message, "--keep-worktree", "--target", lane);
+  const refusedFor = async (primaryFile, laneFile, shown) => {
+    await fs.mkdir(path.dirname(path.join(repo, primaryFile)), { recursive: true });
+    await fs.writeFile(path.join(repo, primaryFile), "written in the primary\n");
+    await fs.mkdir(path.dirname(path.join(lane, laneFile)), { recursive: true });
+    await fs.writeFile(path.join(lane, laneFile), "from the lane\n");
+    const refused = approve(`Add ${laneFile}`);
+    assert.notEqual(refused.status, 0, `${laneFile} over ${primaryFile} was integrated`);
+    assert.match(refused.stderr, new RegExp(`lane changes files that have uncommitted changes in the main checkout: ${shown}[\\s\\S]*nothing was integrated`), refused.stderr);
+    assert.equal(git(repo, "rev-parse", "HEAD"), mainBefore);
+    assert.equal(await fs.readFile(path.join(repo, primaryFile), "utf8"), "written in the primary\n");
+    await fs.rm(path.join(repo, "notes", "deep", primaryFile.split("/")[2]), { recursive: true });
+    git(lane, "reset", "-q", "--hard", "HEAD~1");
+  };
+  // Same name in another letter case, a lane file inside a path that is a file in the primary, and the reverse.
+  await refusedFor("notes/deep/Draft.md", "notes/deep/draft.md", "notes\\/deep\\/draft\\.md");
+  await refusedFor("notes/deep/topic", "notes/deep/topic/page.md", "notes\\/deep\\/topic\\/page\\.md");
+  await refusedFor("notes/deep/area/page.md", "notes/deep/area", "notes\\/deep\\/area");
+
+  // A lane that adds src/ to the list is still stopped by uncommitted work in src/: the list that counts is main's.
+  await writeSettings(lane, { lanes: { neverBlock: ["notes/deep/", "src/"] } });
+  await fs.writeFile(path.join(repo, "src", "app.js"), "edited in the primary\n");
+  const widened = approve("Widen the list");
+  assert.notEqual(widened.status, 0);
+  assert.match(widened.stderr, /main checkout has uncommitted changes[\s\S]*task worktree is preserved[\s\S]*src\/app\.js/);
+  assert.equal(git(repo, "rev-parse", "HEAD"), mainBefore);
+  // In the lane, doctor reports main's list and says this lane's file differs.
+  const inLane = harness(lane, "doctor", "--target", lane).stdout;
+  assert.match(inLane, /uncommitted files in notes\/deep\/ do not block lanes\.$/m);
+  assert.match(inLane, /\.hai\/settings\.json here differs from the version committed on main, and lanes use only what is committed on main\./);
+});
+
+test("the conflict-copy sweep leaves never-block folders alone and still sweeps everywhere else", async (t) => {
+  const { repo } = await makeGitFixture(t);
+  git(repo, "branch", "-m", "develop", "main");
+  await fs.mkdir(path.join(repo, "notes"));
+  await fs.writeFile(path.join(repo, "notes", "index.md"), "index\n");
+  await writeSettings(repo, { lanes: { neverBlock: ["notes/"] } });
+  git(repo, "add", "-A");
+  git(repo, "commit", "-m", "Notes and settings");
+  // Pages a note-taking session wrote: same content as a neighbour, and named like a sync copy.
+  await fs.writeFile(path.join(repo, "notes", "Untitled.md"), "");
+  await fs.writeFile(path.join(repo, "notes", "Untitled 2.md"), "");
+  await fs.copyFile(path.join(repo, "notes", "index.md"), path.join(repo, "notes", "index 3.md"));
+  // A real sync copy outside the listed folder is still swept.
+  await fs.copyFile(path.join(repo, "README.md"), path.join(repo, "README 2.md"));
+  assert.doesNotMatch(harness(repo, "doctor", "--target", repo).stdout, /Untitled 2|index 3/);
+  const created = harness(repo, "worktree", "create", "sweep", "--target", repo);
+  assert.equal(created.status, 0, created.stderr);
+  assert.match(created.stdout, /Not blocked by uncommitted files in notes\/ \(3\)/);
+  assert.doesNotMatch(created.stdout + created.stderr, /Untitled 2|index 3/);
+  for (const kept of ["Untitled.md", "Untitled 2.md", "index 3.md"]) await fs.access(path.join(repo, "notes", kept));
+  await assert.rejects(fs.access(path.join(repo, "README 2.md")));
+
+  // Inside a task lane a copy is still a copy: approve sweeps it there and integrates.
+  const lane = laneOf(repo, "sweep");
+  await fs.writeFile(path.join(lane, "tool.txt"), "tool\n");
+  await fs.copyFile(path.join(lane, "notes", "index.md"), path.join(lane, "notes", "index 2.md"));
+  const approved = harness(lane, "worktree", "approve", "--approved", "Add a tool", "--target", lane);
+  assert.equal(approved.status, 0, approved.stderr);
+  assert.equal(git(repo, "log", "-1", "--format=%s"), "Merge task/sweep: Add a tool");
+  assert.equal(git(repo, "ls-files", "notes"), "notes/index.md");
+  for (const kept of ["Untitled.md", "Untitled 2.md", "index 3.md"]) await fs.access(path.join(repo, "notes", kept));
+});
+
+test("project settings count only once committed, unknown ones are reported, and no settings file means every default", async (t) => {
+  const { repo } = await makeGitFixture(t);
+  git(repo, "branch", "-m", "develop", "main");
+  await fs.mkdir(path.join(repo, "notes"));
+  await fs.writeFile(path.join(repo, "notes", "index.md"), "index\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-m", "Add notes");
+
+  // No settings file: an uncommitted note blocks, exactly as before, and doctor says nothing about settings.
+  await fs.writeFile(path.join(repo, "notes", "draft.md"), "draft\n");
+  const byDefault = harness(repo, "worktree", "create", "first", "--target", repo);
+  assert.notEqual(byDefault.status, 0);
+  assert.match(byDefault.stderr, /main checkout has uncommitted changes[\s\S]*notes\/draft\.md/);
+  assert.doesNotMatch(harness(repo, "doctor", "--target", repo).stdout, /Project settings|settings\.json/);
+
+  // A settings file Git never sees (ignored locally) is not used by lanes, and doctor says so.
+  await fs.appendFile(path.join(repo, ".git", "info", "exclude"), ".hai/settings.json\n");
+  await writeSettings(repo, { lanes: { neverBlock: ["notes/"] } });
+  assert.equal(git(repo, "status", "--porcelain", "--", ".hai"), "");
+  const unseen = harness(repo, "worktree", "create", "second", "--target", repo);
+  assert.notEqual(unseen.status, 0);
+  assert.match(unseen.stderr, /main checkout has uncommitted changes[\s\S]*notes\/draft\.md/);
+  assert.match(harness(repo, "doctor", "--target", repo).stdout, /\.hai\/settings\.json here is not committed, and lanes use only the committed one: the change counts after the user reviews and commits it\./);
+
+  // Committed, it takes effect; settings this version does not know are ignored by lanes and named by doctor.
+  await fs.writeFile(path.join(repo, ".git", "info", "exclude"), "");
+  await writeSettings(repo, { lanes: { neverBlock: ["notes/"], neverblock: ["src/"] }, gates: { strict: true }, note: "x" });
+  git(repo, "add", ".hai/settings.json");
+  git(repo, "commit", "-m", "Project settings");
+  const created = harness(repo, "worktree", "create", "third", "--target", repo);
+  assert.equal(created.status, 0, created.stderr);
+  assert.match(created.stdout, /Not blocked by uncommitted files in notes\/ \(1\): this project's \.hai\/settings\.json lists that folder under lanes\.neverBlock\./);
+  const doctor = harness(repo, "doctor", "--target", repo).stdout;
+  assert.match(doctor, /settings this version does not know and ignores: lanes\.neverblock, gates, note\./);
+  assert.match(doctor, /uncommitted files in notes\/ do not block lanes\.$/m);
+});
+
 test("approve survives a failing checkout hook and cleans up a lane on a secondary integration worktree", async (t) => {
   const { repo, tempRoot } = await makeGitFixture(t);
   git(repo, "branch", "-m", "develop", "main");
@@ -657,6 +927,29 @@ test("the AGENTS.md block is the only part of the project's file HAI-Harness wri
     assert.match(result.stdout, /duplicate or unbalanced HAI-Harness markers/);
     assert.equal(await fs.readFile(entry, "utf8"), broken);
   }
+});
+
+test("init and update never write the project's settings file, and doctor reports it without calling it a stray file", async (t) => {
+  const project = await fs.mkdtemp(path.join(os.tmpdir(), "hai-harness-settings-"));
+  t.after(() => fs.rm(project, { recursive: true, force: true }));
+  assert.equal(harness(project, "init", "--target", project).status, 0);
+  // A fresh install has no settings file: every default.
+  await assert.rejects(fs.access(path.join(project, ".hai", "settings.json")));
+  const settings = `{ "lanes": { "neverBlock": ["wiki/", "artifact/"] } }\n`;
+  await writeSettings(project, settings);
+  const preview = harness(project, "update", "--dry-run", "--target", project);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.doesNotMatch(preview.stdout, /settings\.json/);
+  const updated = harness(project, "update", "--target", project);
+  assert.equal(updated.status, 0, updated.stderr);
+  assert.doesNotMatch(updated.stdout, /settings\.json/);
+  assert.equal(harness(project, "init", "--force", "--target", project).status, 0);
+  assert.equal(await fs.readFile(path.join(project, ".hai", "settings.json"), "utf8"), settings);
+  // Outside a Git repository lanes do not run, and doctor says the setting has no effect yet.
+  const doctor = harness(project, "doctor", "--target", project);
+  assert.equal(doctor.status, 0, doctor.stdout);
+  assert.match(doctor.stdout, /Project settings \(\.hai\/settings\.json\): uncommitted files in wiki\/, artifact\/ do not block lanes\. Lanes need a Git repository, so this has no effect yet\./);
+  assert.doesNotMatch(doctor.stdout, /settings\.json is not a harness file/);
 });
 
 test("update replaces only core files it shipped, keeps edits, and retires unedited old files", async (t) => {

@@ -7,7 +7,7 @@ Every HAI role reads this file first; it holds the rules all roles share. Lane m
 - [project_context.md](project_context.md): this project's durable facts, limits and Standing Gates.
 - [planning.md](planning.md): Claudia's queue and request records. `tasks/<role>.md`: a worker's contract. [handoffs/](handoffs): one baton pass per task. [designs/](designs): Hephaestus's design contracts. [_archive/](_archive/README.md): history, evidence only unless the current plan restates it.
 - `Human/` is the user's. Read it only when the user asks; it changes only through [human-scribe](skills/human-scribe/SKILL.md) with their approval.
-- Core files (this file, role docs, shipped skills, templates) belong to the harness: `update` refreshes an unedited one and keeps and reports one the project edited. Project changes go in `project_context.md` or `custom/`. Promote a field install's method changes upstream file by file, never by copying its `Agents/` tree.
+- Core files (this file, role docs, shipped skills, templates) belong to the harness: `update` refreshes an unedited one and keeps and reports one the project edited. Project changes go in `project_context.md`, `custom/` or `.hai/settings.json`. Promote a field install's method changes upstream file by file, never by copying its `Agents/` tree.
 
 ## Your role and read path
 
@@ -36,7 +36,7 @@ A misreading feels as certain as a correct reading, so these rules fire on the k
 
 - **Write only in your task lane.** A root session creates it through the project CLI at its first write (a proposal, spec table or question writes nothing) and integrates and closes it out, all as [lanes.md](lanes.md) says; others use the lane their contract or handoff names. If the CLI is missing or fails, stop and tell the user; never `git worktree add` or hand-written `hai*` git config.
 - **One writer per lane at a time.** A peer controller's lane is never yours.
-- **The primary checkout stays clean**, and nobody edits there. Never reset, stash, clean, or copy uncommitted files to fake a clean baseline, in the primary or any lane.
+- **The primary checkout stays clean** ([exceptions](lanes.md#never-block-folders)), and nobody edits there. Never reset, stash, clean, or copy uncommitted files to fake a clean baseline, in the primary or any lane.
 - **Integrate only through `worktree approve`**, once per task, with the user's explicit approval; never hand-merge into main or use `--no-verify`. Never delete `<name> <N>` sync copies by hand.
 - **Local runs need no check-in.** Work on this machine in the task lane runs without asking: app builds, test runs including the full suite, typechecks and linters, local preview or dev servers, and installing dependencies the project already declares. Say when a run will take a while, and carry on. Because local checks are free, run the ones that establish the result (the project's own tests and build), not the cheapest.
 - **Check in first** before anything that spends money or a metered quota (paid APIs, paid model runs, cloud resources), reaches a live system outside this machine other than downloading declared dependencies, changes shared or durable data (a migration or backfill against a real database), or cannot be undone by discarding the lane. Without approval, whoever would run it stays blocked. `project_context.md` may set tighter or looser limits, and it wins.
