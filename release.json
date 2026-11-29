@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "version": "0.3.1",
-  "releaseNotesUrl": "https://github.com/ClaudiusMa/HAI-Harness/releases/tag/v0.3.1",
-  "summary": "HAI-Harness 0.3.1: Merge task/decision-notes: user, 2026-11-23: Yes, merge; user, 2026-11-23: Yes, merge; Record the decision-notes plan entry and two decision drafts as written; Make draft refuse an edited acknowledged trail; Keep the capture cursor and cleanup from passing an undrafted entry (+32 more)"
+  "version": "0.3.2",
+  "releaseNotesUrl": "https://github.com/ClaudiusMa/HAI-Harness/releases/tag/v0.3.2",
+  "summary": "HAI-Harness 0.3.2: Merge task/project-settings: user, 2026-11-25: Yes, merge; user, 2026-11-25: Yes, merge"
 }
